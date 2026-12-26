@@ -4,7 +4,7 @@
 composer require origamy/php-sdk
 ```
 
-Requires PHP 8.2+.
+Requires PHP 8.2+ with the curl and json extensions.
 
 ## Usage
 
@@ -293,7 +293,7 @@ to 3 times. The constructor takes `endpoint`, `timeoutSeconds` and `retryAfter`.
 **1. Update the version constant** in [src/Config.php](src/Config.php):
 
 ```php
-public const VERSION = '3.0.1';
+public const VERSION = 'X.Y.Z';
 ```
 
 **2. Run tests** to confirm everything passes:
@@ -306,25 +306,26 @@ composer test
 
 ```bash
 git add .
-git commit -m "release: v3.0.1"
-git tag v3.0.1
+git commit -m "release: vX.Y.Z"
+git tag vX.Y.Z
 git push origin main --tags
 ```
 
 Packagist picks up new tags automatically if a webhook is configured. Otherwise trigger a manual update:
 
-**4. (Optional) Trigger a Packagist update** via the API:
+**4. (Optional) Trigger a Packagist update** via the API. Send the token in a header, never in the URL, where it ends up in logs:
 
 ```bash
-curl -XPOST -H 'content-type:application/json' \
-  "https://packagist.org/api/update-package?username=YOUR_USER&apiToken=YOUR_TOKEN" \
-  -d '{"repository":{"url":"https://github.com/qubely/origamy-php-sdk"}}'
+curl -XPOST -H 'content-type: application/json' \
+  -H "authorization: Bearer $PACKAGIST_USERNAME:$PACKAGIST_TOKEN" \
+  https://packagist.org/api/update-package \
+  -d '{"repository":"https://github.com/QubelyLabs/origamy-php-sdk"}'
 ```
 
 Once the tag is published, the new version is available via:
 
 ```bash
-composer require origamy/php-sdk:^3.0.1
+composer require origamy/php-sdk:^X.Y.Z
 ```
 
 ### Useful Commands
@@ -371,12 +372,14 @@ PHP is single-threaded, so there is no background goroutine or interval timer. M
 - **On `close()`** — call this before the script exits to guarantee delivery.
 - **On shutdown** — a `register_shutdown_function` flushes any remaining messages when the PHP process ends normally.
 
+Network errors and 408, 429 and 5xx responses are retried. Any other status drops the batch at once and calls the failure callback. A custom dispatcher can do the same by throwing `Origamy\Exceptions\DispatchException` with `retryable: false`.
+
 ## Available Configuration
 
 | Option          | Type                       | Description                                       |
 | --------------- | -------------------------- | ------------------------------------------------- |
 | `endpoint`      | `string`                   | API endpoint URL                                  |
-| `batchSize`     | `int`                      | Max messages per batch                            |
+| `batchSize`     | `int`                      | Max messages per batch, up to 500                 |
 | `dispatcher`    | `DispatcherInterface`      | Custom dispatcher (HTTP, Noop, gRPC, etc.)        |
 | `queue`         | `QueueInterface`           | Custom message queue                              |
 | `queueCapacity` | `int`                      | Capacity for the default in-memory queue          |
@@ -394,8 +397,8 @@ PHP is single-threaded, so there is no background goroutine or interval timer. M
 | Batch size      | 250 messages              |
 | Queue capacity  | 100 messages              |
 | Request timeout | 10 seconds                |
-| Retry attempts  | 10 (exponential backoff)  |
+| Retry attempts  | 10 (exponential backoff). During `close()`: 3, and none once a batch has taken 3 seconds |
 
 ## License
 
-The library is released under the [MIT license](License.md).
+The library is released under the [MIT license](LICENSE.md).

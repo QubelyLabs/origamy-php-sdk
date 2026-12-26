@@ -30,12 +30,16 @@ class SegmentsClient
     private const MAX_ATTEMPTS   = 3;
     private const RETRY_STATUSES = [429, 502, 503, 504];
 
+    /** The longest Retry-After, in seconds, that is honoured. */
+    private const MAX_RETRY_AFTER = 60;
+
     private string $endpoint;
 
     /** @var callable(int): int  Milliseconds to wait before retry $attempt (0-based) when the API sends no Retry-After. */
     private $retryAfter;
 
     public function __construct(
+        #[\SensitiveParameter]
         private string $secretKey,
         string $endpoint = '',
         private int $timeoutSeconds = 30,
@@ -43,6 +47,12 @@ class SegmentsClient
     ) {
         $this->endpoint   = rtrim($endpoint ?: Config::DEFAULT_ENDPOINT, '/');
         $this->retryAfter = $retryAfter ?? static fn (int $attempt): int => 1000 * (2 ** $attempt);
+    }
+
+    /** Keeps the secret key out of var_dump() and print_r(). */
+    public function __debugInfo(): array
+    {
+        return ['secretKey' => '[redacted]'] + get_object_vars($this);
     }
 
     /**
@@ -158,7 +168,7 @@ class SegmentsClient
                 throw $err;
             }
 
-            $waitMs = $retryAfter > 0 ? $retryAfter * 1000 : ($this->retryAfter)($attempt);
+            $waitMs = $retryAfter > 0 ? min($retryAfter, self::MAX_RETRY_AFTER) * 1000 : ($this->retryAfter)($attempt);
             if ($waitMs > 0) {
                 usleep($waitMs * 1000);
             }
@@ -179,6 +189,7 @@ class SegmentsClient
             CURLOPT_POSTFIELDS     => $payload,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_TIMEOUT        => $this->timeoutSeconds,
+            CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_HTTPHEADER     => [
                 'Content-Type: application/json',
                 'Content-Length: ' . strlen($payload),
@@ -192,6 +203,12 @@ class SegmentsClient
                 return strlen($line);
             },
         ]);
+        // The _STR option needs PHP 8.3 and curl 7.85.
+        if (defined('CURLOPT_PROTOCOLS_STR')) {
+            curl_setopt($ch, CURLOPT_PROTOCOLS_STR, 'http,https');
+        } else {
+            curl_setopt($ch, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
+        }
 
         $body      = curl_exec($ch);
         $status    = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
