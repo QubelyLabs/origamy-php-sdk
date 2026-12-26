@@ -20,10 +20,10 @@ class MockHttpServer
         file_put_contents($this->tmpFile, '');
 
         $script = __DIR__ . '/mock_server.php';
-        $php    = PHP_BINARY;
 
         $this->process = proc_open(
-            sprintf('%s -S localhost:%d %s', $php, $this->port, escapeshellarg($script)),
+            // An array runs PHP without a shell, so stop() ends the server itself.
+            [PHP_BINARY, '-S', 'localhost:' . $this->port, $script],
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes,
             null,

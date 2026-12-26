@@ -15,6 +15,9 @@ class Config
     public const DEFAULT_INTERVAL_MS = 5_000;
     public const DEFAULT_BATCH_SIZE  = 250;
 
+    /** The most events the API takes in one batch. Larger batch sizes are lowered to it. */
+    public const MAX_BATCH_SIZE = 500;
+
     public string $endpoint;
     public int $intervalMs;
     public ?DispatcherInterface $dispatcher;
@@ -107,6 +110,7 @@ class Config
         if ($c->batchSize === 0) {
             $c->batchSize = self::DEFAULT_BATCH_SIZE;
         }
+        $c->batchSize = min($c->batchSize, self::MAX_BATCH_SIZE);
         if ($c->queueCapacity <= 0) {
             $c->queueCapacity = 100;
         }

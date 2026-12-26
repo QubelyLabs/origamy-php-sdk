@@ -4,8 +4,16 @@ declare(strict_types=1);
 
 namespace Origamy\Dispatcher;
 
+use Origamy\Exceptions\DispatchException;
+
 class HttpDispatcher implements DispatcherInterface
 {
+    /** 4xx statuses worth another try. Every 5xx is retried too. */
+    private const RETRY_STATUSES = [408, 429];
+
+    /** curl errors caused by the configured endpoint, not by the network. */
+    private const PERMANENT_CURL_ERRORS = [CURLE_UNSUPPORTED_PROTOCOL, CURLE_URL_MALFORMAT];
+
     private int $timeoutSeconds;
 
     public function __construct(
@@ -33,6 +41,7 @@ class HttpDispatcher implements DispatcherInterface
             CURLOPT_POSTFIELDS     => $payload,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_TIMEOUT        => $this->timeoutSeconds,
+            CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_HTTPHEADER     => [
                 'Content-Type: application/json',
                 'Content-Length: ' . strlen($payload),
@@ -40,20 +49,32 @@ class HttpDispatcher implements DispatcherInterface
                 'User-Agent: origamy-php (version: ' . $version . ')',
             ],
         ]);
+        // The _STR option needs PHP 8.3 and curl 7.85.
+        if (defined('CURLOPT_PROTOCOLS_STR')) {
+            curl_setopt($ch, CURLOPT_PROTOCOLS_STR, 'http,https');
+        } else {
+            curl_setopt($ch, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
+        }
 
         $body       = curl_exec($ch);
         $statusCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $curlError  = curl_error($ch);
-        curl_close($ch);
 
         if ($body === false) {
             $this->errorf('sending request - %s', $curlError);
-            throw new \RuntimeException('curl error: ' . $curlError);
+            throw new DispatchException(
+                'curl error: ' . $curlError,
+                retryable: !in_array(curl_errno($ch), self::PERMANENT_CURL_ERRORS, true),
+            );
         }
 
         if ($statusCode >= 300) {
             $this->logf('response %d – %s', $statusCode, (string) $body);
-            throw new \RuntimeException(sprintf('%d response from API', $statusCode));
+            throw new DispatchException(
+                sprintf('%d response from API', $statusCode),
+                $statusCode,
+                $statusCode >= 500 || in_array($statusCode, self::RETRY_STATUSES, true),
+            );
         }
 
         $this->debugf('response %d', $statusCode);
@@ -63,18 +84,19 @@ class HttpDispatcher implements DispatcherInterface
 
     private function debugf(string $format, mixed ...$args): void
     {
-        if ($this->config->verbose && $this->config->logger !== null) {
-            $this->config->logger->logf($format, ...$args);
+        if ($this->config->verbose) {
+            $this->logf($format, ...$args);
         }
     }
 
     private function logf(string $format, mixed ...$args): void
     {
-        $this->config->logger?->logf($format, ...$args);
+        // Logging must never fail a delivery.
+        try { $this->config->logger?->logf($format, ...$args); } catch (\Throwable) {}
     }
 
     private function errorf(string $format, mixed ...$args): void
     {
-        $this->config->logger?->errorf($format, ...$args);
+        try { $this->config->logger?->errorf($format, ...$args); } catch (\Throwable) {}
     }
 }

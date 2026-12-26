@@ -9,6 +9,7 @@ use Origamy\SegmentsClient;
 use Origamy\Tests\Helpers\SegmentsMockServer;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 
 #[Group('http')]
@@ -164,6 +165,20 @@ class SegmentsClientTest extends TestCase
         $this->assertSame(1, $res->added);
         $this->assertCount(3, $this->server->requests());
         $this->assertGreaterThanOrEqual(0.9, microtime(true) - $started, 'Retry-After was not honoured');
+    }
+
+    #[RunInSeparateProcess]
+    public function testRetryAfterIsCapped(): void
+    {
+        require __DIR__ . '/Helpers/usleep_spy.php';
+        $this->server->start([
+            ['status' => 429, 'body' => ['error' => 'rate limit exceeded'], 'headers' => ['Retry-After' => '86400']],
+            ['echo' => true],
+        ]);
+
+        $this->client()->addMembers(42, [['email' => 'a@example.com']]);
+
+        $this->assertSame([60_000_000], $GLOBALS['origamy_sleeps']);
     }
 
     public function testGivesUpAfterThreeAttempts(): void

@@ -24,6 +24,7 @@ use Origamy\ScreenInfo;
 use Origamy\Traits as OrigamyTraits;
 use Origamy\Tests\Helpers\MockDispatcher;
 use Origamy\Tests\Helpers\MockHttpServer;
+use PHPUnit\Framework\Attributes\Group as TestGroup;
 use PHPUnit\Framework\TestCase;
 
 class AnalyticsEventsTest extends TestCase
@@ -61,9 +62,7 @@ class AnalyticsEventsTest extends TestCase
     // HTTP wire-format tests using real HttpDispatcher + mock server
     // -----------------------------------------------------------------------
 
-    /**
-     * @group http
-     */
+    #[TestGroup('http')]
     public function testHTTPRequestFormat(): void
     {
         $server = new MockHttpServer();
@@ -94,9 +93,7 @@ class AnalyticsEventsTest extends TestCase
         }
     }
 
-    /**
-     * @group http
-     */
+    #[TestGroup('http')]
     public function testWriteKeyIsCorrectlyEncoded(): void
     {
         $specialKey = 'wk+special/chars==abc123';

@@ -8,6 +8,7 @@ use Origamy\Dispatcher\DispatcherConfig;
 use Origamy\Dispatcher\DispatcherInterface;
 use Origamy\Dispatcher\HttpDispatcher;
 use Origamy\Exceptions\ConfigException;
+use Origamy\Exceptions\DispatchException;
 use Origamy\Exceptions\FieldException;
 use Origamy\Messages\Alias;
 use Origamy\Messages\Group;
@@ -34,6 +35,16 @@ class AnalyticsClient implements ClientInterface
     private const MAX_BATCH_BYTES   = 500_000;
     private const MAX_MESSAGE_BYTES = 32_000;
 
+    /** Tries of one batch while the client is open. */
+    private const MAX_ATTEMPTS = 10;
+
+    /** Tries and longest wait during close(), which a web request waits for. */
+    private const CLOSE_ATTEMPTS    = 3;
+    private const CLOSE_MAX_WAIT_MS = 1_000;
+
+    /** During close(), a batch that has taken this long already is not retried. */
+    private const CLOSE_RETRY_WINDOW_SECONDS = 3.0;
+
     private Config $config;
     private string $writeKey;
     private QueueInterface $queue;
@@ -45,7 +56,7 @@ class AnalyticsClient implements ClientInterface
     private int   $pendingBytes = 0;
 
     /** Factory: create and validate a client. Returns [$client, null] or [null, ConfigException]. */
-    public static function newWithConfig(string $writeKey, Config $config): array
+    public static function newWithConfig(#[\SensitiveParameter] string $writeKey, Config $config): array
     {
         try {
             $config->validate();
@@ -57,7 +68,7 @@ class AnalyticsClient implements ClientInterface
         return [new self($writeKey, $resolved), null];
     }
 
-    public function __construct(string $writeKey, Config $config)
+    public function __construct(#[\SensitiveParameter] string $writeKey, Config $config)
     {
         $this->writeKey   = $writeKey;
         $this->config     = $config;
@@ -69,6 +80,12 @@ class AnalyticsClient implements ClientInterface
                 try { $this->close(); } catch (\Throwable) {}
             }
         });
+    }
+
+    /** Keeps the write key out of var_dump() and print_r(). */
+    public function __debugInfo(): array
+    {
+        return ['writeKey' => '[redacted]'] + get_object_vars($this);
     }
 
     public function enqueue(MessageInterface $message): void
@@ -178,11 +195,14 @@ class AnalyticsClient implements ClientInterface
 
     private function push(MessageInterface $message): void
     {
-        $json = json_encode($message->toArray(), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $json = json_encode(
+            $message->toArray(),
+            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE,
+        );
 
         if ($json === false) {
             $err = new \RuntimeException('failed to serialize message: ' . json_last_error_msg());
-            $this->config->logger->errorf('%s - %s', $err->getMessage(), get_class($message));
+            $this->errorf('%s - %s', $err->getMessage(), get_class($message));
             $this->notifyFailure([$message], $err);
             return;
         }
@@ -190,7 +210,7 @@ class AnalyticsClient implements ClientInterface
         $byteLen = strlen($json);
         if ($byteLen > self::MAX_MESSAGE_BYTES) {
             $err = new \RuntimeException('the message exceeds the maximum allowed size');
-            $this->config->logger->errorf('%s - %s', $err->getMessage(), get_class($message));
+            $this->errorf('%s - %s', $err->getMessage(), get_class($message));
             $this->notifyFailure([$message], $err);
             return;
         }
@@ -243,47 +263,57 @@ class AnalyticsClient implements ClientInterface
         $payload   = '{"sentAt":' . json_encode($sentAt) . ',"batch":[' . implode(',', $jsonItems) . ']}';
 
         $messages   = array_map(fn ($m) => $m['msg'], $msgs);
-        $attempts   = 10;
         $lastErr    = null;
+        $start      = microtime(true);
 
-        for ($i = 0; $i < $attempts; $i++) {
+        for ($attempt = 1; ; $attempt++) {
             try {
                 $this->dispatcher->send($payload);
-                $this->notifySuccess($messages);
-                return;
+                $lastErr = null;
+                break;
             } catch (\Throwable $e) {
                 $lastErr = $e;
-
-                if ($i < $attempts - 1) {
-                    $waitMs = ($this->config->retryAfter)($i);
-                    if ($this->closed) {
-                        break;
-                    }
-                    usleep($waitMs * 1000);
-                }
             }
+
+            $retryable = !($e instanceof DispatchException) || $e->retryable;
+            if (!$retryable || $attempt >= ($this->closed ? self::CLOSE_ATTEMPTS : self::MAX_ATTEMPTS)) {
+                break;
+            }
+            if ($this->closed && microtime(true) - $start >= self::CLOSE_RETRY_WINDOW_SECONDS) {
+                break;
+            }
+
+            $waitMs = max(0, ($this->config->retryAfter)($attempt - 1));
+            if ($this->closed) {
+                $waitMs = min($waitMs, self::CLOSE_MAX_WAIT_MS);
+            }
+            usleep($waitMs * 1000);
         }
 
-        if ($this->closed) {
-            $this->config->logger->errorf(
-                '%d messages dropped because they failed to be sent and the client was closed',
-                count($msgs)
-            );
-        } else {
-            $this->config->logger->errorf(
-                '%d messages dropped because they failed to be sent after %d attempts',
-                count($msgs),
-                $attempts
-            );
+        // Outside the try: a callback that throws must not send the batch again.
+        if ($lastErr === null) {
+            $this->notifySuccess($messages);
+            return;
         }
-        $this->notifyFailure($messages, $lastErr ?? new \RuntimeException('send failed'));
+
+        $this->errorf(
+            '%d messages dropped because they failed to be sent after %d attempts%s',
+            count($msgs),
+            $attempt,
+            $this->closed ? ' and the client was closed' : '',
+        );
+        $this->notifyFailure($messages, $lastErr);
     }
 
     private function notifySuccess(array $messages): void
     {
         if ($this->config->callback === null) return;
         foreach ($messages as $msg) {
-            $this->config->callback->success($msg);
+            try {
+                $this->config->callback->success($msg);
+            } catch (\Throwable $e) {
+                $this->errorf('success callback failed: %s', $e->getMessage());
+            }
         }
     }
 
@@ -291,7 +321,11 @@ class AnalyticsClient implements ClientInterface
     {
         if ($this->config->callback === null) return;
         foreach ($messages as $msg) {
-            $this->config->callback->failure($msg, $err);
+            try {
+                $this->config->callback->failure($msg, $err);
+            } catch (\Throwable $e) {
+                $this->errorf('failure callback failed: %s', $e->getMessage());
+            }
         }
     }
 
@@ -318,7 +352,13 @@ class AnalyticsClient implements ClientInterface
     private function debugf(string $format, mixed ...$args): void
     {
         if ($this->config->verbose) {
-            $this->config->logger->logf($format, ...$args);
+            try { $this->config->logger->logf($format, ...$args); } catch (\Throwable) {}
         }
+    }
+
+    /** Logging must never break the host application. */
+    private function errorf(string $format, mixed ...$args): void
+    {
+        try { $this->config->logger->errorf($format, ...$args); } catch (\Throwable) {}
     }
 }

@@ -10,7 +10,7 @@ namespace Origamy\Dispatcher;
  */
 class NoopDispatcher implements DispatcherInterface
 {
-    /** @var resource */
+    /** @var resource|false */
     private $output;
     private bool $colored;
 
@@ -19,7 +19,8 @@ class NoopDispatcher implements DispatcherInterface
         mixed $output = null,
         bool $colored = true,
     ) {
-        $this->output  = $output ?? STDOUT;
+        // STDOUT is only defined in the CLI.
+        $this->output  = $output ?? (defined('STDOUT') ? STDOUT : fopen('php://stdout', 'w'));
         $this->colored = $colored;
     }
 
@@ -144,17 +145,19 @@ class NoopDispatcher implements DispatcherInterface
 
     private function println(string $s): void
     {
-        fwrite($this->output, $s . "\n");
+        $this->printf("%s\n", $s);
     }
 
     private function printf(string $format, mixed ...$args): void
     {
-        fprintf($this->output, $format, ...$args);
+        if (is_resource($this->output)) {
+            fprintf($this->output, $format, ...$args);
+        }
     }
 
     private function errorf(string $format, mixed ...$args): void
     {
-        $this->config->logger?->errorf($format, ...$args);
+        try { $this->config->logger?->errorf($format, ...$args); } catch (\Throwable) {}
     }
 
     private function highlight(string $s): string

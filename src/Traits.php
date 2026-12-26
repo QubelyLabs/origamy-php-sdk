@@ -27,6 +27,10 @@ class Traits implements \ArrayAccess, \Countable, \JsonSerializable
         return $this->set('avatar', $url);
     }
 
+    /**
+     * A birthday is a calendar day, not an instant: the date is sent as given
+     * and never shifted to UTC, which could move it to the day before or after.
+     */
     public function setBirthday(\DateTimeInterface $date): static
     {
         return $this->set('birthday', $date->format('Y-m-d\TH:i:s\Z'));
@@ -34,7 +38,8 @@ class Traits implements \ArrayAccess, \Countable, \JsonSerializable
 
     public function setCreatedAt(\DateTimeInterface $date): static
     {
-        return $this->set('createdAt', $date->format('Y-m-d\TH:i:s\Z'));
+        $utc = \DateTimeImmutable::createFromInterface($date)->setTimezone(new \DateTimeZone('UTC'));
+        return $this->set('createdAt', $utc->format('Y-m-d\TH:i:s\Z'));
     }
 
     public function setDescription(string $desc): static
